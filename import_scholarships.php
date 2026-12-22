@@ -1,4 +1,3 @@
-
 <?php
 session_start();
 
@@ -7,50 +6,91 @@ if (!isset($_SESSION['student_id'])) {
     exit();
 }
 
-require_once "backend/db.php";
+require_once __DIR__ . "/backend/db.php";
+require_once __DIR__ . "/includes/layout.php";
+require_once __DIR__ . "/includes/security.php";
+
+$studentId = (int)$_SESSION['student_id'];
+$studentName = $_SESSION['student_name'] ?? 'Admin';
+$userRole = getCurrentUserRole($conn, $studentId);
+
+if ($userRole !== 'admin') {
+    http_response_code(403);
+    renderAppHead('Access Denied');
+    echo '<body>';
+    renderTaskbar('admin', $studentName, $userRole, true);
+    echo '<main class="page-wrapper"><div class="notice error"><div><strong>Access Denied:</strong> Only administrators can import scholarship CSV files.</div></div><a href="dashboard.php" class="btn btn-primary btn-sm">Back to Dashboard</a></main>';
+    renderFooter();
+    echo '</body></html>';
+    exit();
+}
+
+$requiredHeaders = [
+    "scholarship_name",
+    "provider",
+    "description",
+    "category",
+    "state",
+    "max_income",
+    "min_percentage",
+    "education_level",
+    "eligible_courses",
+    "application_link",
+    "deadline"
+];
+
+// Serve downloadable sample CSV template
+if (isset($_GET['download_template'])) {
+    header('Content-Type: text/csv; charset=utf-8');
+    header('Content-Disposition: attachment; filename="scholarmatch_template.csv"');
+    $out = fopen('php://output', 'w');
+    fputcsv($out, $requiredHeaders);
+    fputcsv($out, [
+        'Sample Post-Matric Scholarship',
+        'Government of Maharashtra (MahaDBT)',
+        'Replace this row with verified scheme details.',
+        'OBC',
+        'Maharashtra',
+        '150000',
+        '50',
+        'Post-Matric',
+        'Eligible courses as listed on MahaDBT',
+        'https://mahadbt.maharashtra.gov.in/',
+        '2027-03-31'
+    ]);
+    fclose($out);
+    exit();
+}
 
 $message = "";
+$messageType = "info";
 $errors = [];
 
 if ($_SERVER["REQUEST_METHOD"] === "POST" && isset($_FILES["csv_file"])) {
-
-    if ($_FILES["csv_file"]["error"] !== UPLOAD_ERR_OK) {
+    if (!verifyCsrf()) {
+        $message = "Security token expired. Please refresh and try again.";
+        $messageType = "error";
+    } elseif ($_FILES["csv_file"]["error"] !== UPLOAD_ERR_OK) {
         $message = "File upload failed. Please select the CSV again.";
+        $messageType = "error";
     } else {
-
         $file = fopen($_FILES["csv_file"]["tmp_name"], "r");
 
         if ($file === false) {
             $message = "Unable to open CSV file.";
+            $messageType = "error";
         } else {
-
-            // Read CSV headings
             $headers = fgetcsv($file);
 
-            // Remove UTF-8 BOM from first heading
             if (!empty($headers[0])) {
                 $headers[0] = preg_replace('/^\xEF\xBB\xBF/', '', $headers[0]);
             }
 
-            $requiredHeaders = [
-                "scholarship_name",
-                "provider",
-                "description",
-                "category",
-                "state",
-                "max_income",
-                "min_percentage",
-                "education_level",
-                "eligible_courses",
-                "application_link",
-                "deadline"
-            ];
-
             if ($headers !== $requiredHeaders) {
-                $message = "CSV headings do not match required format.";
+                $message = "CSV headings do not match the required format listed below.";
+                $messageType = "error";
                 fclose($file);
             } else {
-
                 $sql = "INSERT INTO scholarships
                 (scholarship_name, provider, description, category, state,
                  max_income, min_percentage, education_level,
@@ -64,17 +104,16 @@ if ($_SERVER["REQUEST_METHOD"] === "POST" && isset($_FILES["csv_file"])) {
                 $stmt = $conn->prepare($sql);
 
                 if (!$stmt) {
-                    $message = "Database error: " . $conn->error;
+                    error_log('Import prepare failed: ' . $conn->error);
+                    $message = "Database error preparing import statement.";
+                    $messageType = "error";
                     fclose($file);
                 } else {
-
                     $count = 0;
                     $skipped = 0;
 
                     while (($row = fgetcsv($file)) !== false) {
-
-                        // Skip completely empty rows
-                        if ($row === [null] || count($row) === 1 && trim((string)$row[0]) === "") {
+                        if ($row === [null] || (count($row) === 1 && trim((string)$row[0]) === "")) {
                             continue;
                         }
 
@@ -96,51 +135,32 @@ if ($_SERVER["REQUEST_METHOD"] === "POST" && isset($_FILES["csv_file"])) {
                             $eligible_courses,
                             $application_link,
                             $deadline
-                        ] = array_map(
-                            fn($value) => trim((string)$value),
-                            $row
-                        );
+                        ] = array_map(fn($value) => trim((string)$value), $row);
 
-                        // Scholarship name is compulsory
                         if ($name === "") {
                             $skipped++;
                             $errors[] = "Skipped a row because scholarship name is empty.";
                             continue;
                         }
 
-                        // Allow blank optional numeric fields
                         $income = $income === "" ? null : $income;
                         $percentage = $percentage === "" ? null : $percentage;
                         $deadline = $deadline === "" ? null : $deadline;
 
-                        // Validate income
-                        if (
-                            $income !== null &&
-                            (!is_numeric($income) || (float)$income < 0)
-                        ) {
+                        if ($income !== null && (!is_numeric($income) || (float)$income < 0)) {
                             $skipped++;
                             $errors[] = "Invalid income value for: " . $name;
                             continue;
                         }
 
-                        // Validate percentage
-                        if (
-                            $percentage !== null &&
-                            (
-                                !is_numeric($percentage) ||
-                                (float)$percentage < 0 ||
-                                (float)$percentage > 100
-                            )
-                        ) {
+                        if ($percentage !== null && (!is_numeric($percentage) || (float)$percentage < 0 || (float)$percentage > 100)) {
                             $skipped++;
                             $errors[] = "Invalid percentage for: " . $name;
                             continue;
                         }
 
-                        // Validate date if provided
                         if ($deadline !== null) {
                             $date = DateTime::createFromFormat('Y-m-d', $deadline);
-
                             if (!$date || $date->format('Y-m-d') !== $deadline) {
                                 $skipped++;
                                 $errors[] = "Invalid deadline for: " . $name;
@@ -148,27 +168,16 @@ if ($_SERVER["REQUEST_METHOD"] === "POST" && isset($_FILES["csv_file"])) {
                             }
                         }
 
-                        // Bind all fields as strings.
-                        // NULL values remain SQL NULL.
                         $stmt->bind_param(
                             "ssssssssssss",
-                            $name,
-                            $provider,
-                            $description,
-                            $category,
-                            $state,
-                            $income,
-                            $percentage,
-                            $education_level,
-                            $eligible_courses,
-                            $application_link,
-                            $deadline,
-                            $name
+                            $name, $provider, $description, $category, $state,
+                            $income, $percentage, $education_level, $eligible_courses,
+                            $application_link, $deadline, $name
                         );
 
                         if (!$stmt->execute()) {
                             $skipped++;
-                            $errors[] = "Database error for " . $name . ": " . $stmt->error;
+                            $errors[] = "Database error for: " . $name;
                             continue;
                         }
 
@@ -183,82 +192,84 @@ if ($_SERVER["REQUEST_METHOD"] === "POST" && isset($_FILES["csv_file"])) {
                     fclose($file);
                     $stmt->close();
 
-                    $message = "$count scholarships imported successfully. $skipped rows skipped.";
+                    $message = "$count scholarship(s) imported successfully. $skipped row(s) skipped.";
+                    $messageType = $count > 0 ? "success" : "info";
                 }
             }
         }
     }
 }
+
+renderAppHead('Import Scholarships');
 ?>
+<body>
+<?php renderTaskbar('admin', $studentName, $userRole, true); ?>
 
-<!DOCTYPE html>
-<html lang="en">
-<head>
-    <meta charset="UTF-8">
-    <meta name="viewport" content="width=device-width, initial-scale=1.0">
-    <title>Import Scholarships - ScholarMatch</title>
-
-    <link href="https://cdn.jsdelivr.net/npm/bootstrap@5.3.3/dist/css/bootstrap.min.css"
-          rel="stylesheet">
-</head>
-
-<body class="bg-light">
-
-<div class="container mt-5">
-
-    <div class="card shadow p-4 mx-auto" style="max-width: 650px;">
-
-        <h2 class="mb-3">Import Scholarships</h2>
-
-        <p class="text-muted">
-            Upload your scholarship CSV file to add scholarship records
-            to the ScholarMatch database.
-        </p>
-
-        <?php if ($message !== ""): ?>
-            <div class="alert alert-info">
-                <?php echo htmlspecialchars($message); ?>
-            </div>
-        <?php endif; ?>
-
-        <?php if (!empty($errors)): ?>
-            <div class="alert alert-warning">
-                <strong>Import details:</strong>
-                <ul class="mb-0 mt-2">
-                    <?php foreach (array_slice($errors, 0, 10) as $error): ?>
-                        <li><?php echo htmlspecialchars($error); ?></li>
-                    <?php endforeach; ?>
-                </ul>
-            </div>
-        <?php endif; ?>
-
-        <form method="POST" enctype="multipart/form-data">
-
-            <div class="mb-3">
-                <label class="form-label">Select CSV File</label>
-
-                <input
-                    type="file"
-                    name="csv_file"
-                    class="form-control"
-                    accept=".csv,text/csv"
-                    required
-                >
-            </div>
-
-            <button type="submit" class="btn btn-primary">
-                Import Scholarships
-            </button>
-
-            <a href="dashboard.php" class="btn btn-secondary">
-                Back to Dashboard
-            </a>
-
-        </form>
-
+<main class="page-wrapper">
+    <div class="page-header">
+        <div>
+            <span class="eyebrow">Administration</span>
+            <h1 class="page-title">Import Scholarships (CSV)</h1>
+            <p class="page-subtitle">Upload a verified CSV file to bulk-add scholarship records without duplicating existing entries.</p>
+        </div>
+        <div style="display: flex; gap: 10px; flex-wrap: wrap;">
+            <a href="import_scholarships.php?download_template=1" class="btn btn-success btn-sm">&#8595; Download Sample CSV</a>
+            <a href="admin_scholarships.php" class="btn btn-secondary btn-sm">Manage Individual Schemes</a>
+        </div>
     </div>
 
-</div>
+    <div class="profile-layout">
+        <div class="card">
+            <?php if ($message !== ""): ?>
+                <div class="notice <?= $messageType ?>">
+                    <div><?= htmlspecialchars($message) ?></div>
+                </div>
+            <?php endif; ?>
 
+            <?php if (!empty($errors)): ?>
+                <div class="notice warning" style="display: block;">
+                    <strong>Import details:</strong>
+                    <ul>
+                        <?php foreach (array_slice($errors, 0, 12) as $error): ?>
+                            <li><?= htmlspecialchars($error) ?></li>
+                        <?php endforeach; ?>
+                    </ul>
+                </div>
+            <?php endif; ?>
+
+            <form method="POST" enctype="multipart/form-data">
+                <?= csrfField() ?>
+                <div class="form-group">
+                    <label for="csv_file">Select CSV File <span class="req">*</span></label>
+                    <input id="csv_file" type="file" name="csv_file" accept=".csv,text/csv" required>
+                    <span class="field-hint">UTF-8 encoded CSV file matching the exact 11 required columns.</span>
+                </div>
+
+                <div class="form-actions">
+                    <button type="submit" class="btn btn-primary">Import Scholarships</button>
+                    <a href="admin_scholarships.php" class="btn btn-secondary">Back to Admin Panel</a>
+                </div>
+            </form>
+        </div>
+
+        <aside class="card tips-card">
+            <h3>Required CSV Columns</h3>
+            <p style="font-size: 13px; color: var(--slate-600); margin-bottom: 6px;">Keep these exact headers in row 1 in this order:</p>
+            <div class="code-chip-list">
+                <?php foreach ($requiredHeaders as $col): ?>
+                    <span class="code-chip"><?= htmlspecialchars($col) ?></span>
+                <?php endforeach; ?>
+            </div>
+            <p style="font-size: 12.5px; color: var(--slate-500); margin: 14px 0 0;">
+                Use <code>YYYY-MM-DD</code> for deadlines. Numeric fields (<code>max_income</code>, <code>min_percentage</code>) and <code>deadline</code> may be left blank.
+            </p>
+            <div class="card-footer-action" style="margin-top: 14px;">
+                <a href="import_scholarships.php?download_template=1" class="btn btn-secondary btn-sm btn-block">&#8595; Download CSV Template</a>
+            </div>
+        </aside>
+    </div>
+</main>
+
+<?php renderFooter(); ?>
 </body>
 </html>

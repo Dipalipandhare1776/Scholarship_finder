@@ -1,0 +1,4 @@
+backend/db.local.php
+*.log
+.DS_Store
+Thumbs.db
