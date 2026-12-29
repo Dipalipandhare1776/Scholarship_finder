@@ -6,6 +6,7 @@
    4. Buttons             10. Tables, Match Score & Landing
    5. Cards & Stats       11. Footer
    6. Badges              12. Responsive & Print
+   13. Admin Page
    ========================================================== */
 
 /* 1. Colors & Reset */
@@ -309,3 +310,47 @@ body.auth-page { background: linear-gradient(145deg, #e8f0fe, var(--bg)); paddin
     .page-wrapper { max-width: 100%; padding: 0; }
     .card { box-shadow: none; border: 1px solid #cbd5e1; break-inside: avoid; }
 }
+
+/* 13. Admin Page (Manual Add/Edit + CSV Import) */
+.admin-header-actions { display: flex; gap: 10px; flex-wrap: wrap; }
+.admin-workspace { margin-bottom: 26px; }
+.admin-sidebar { display: grid; gap: 20px; }
+
+.admin-tabs { display: flex; gap: 8px; margin-bottom: 18px; border-bottom: 2px solid var(--border); }
+.admin-tab {
+    padding: 10px 18px;
+    background: transparent;
+    border: 0;
+    border-bottom: 3px solid transparent;
+    margin-bottom: -2px;
+    font: 700 14px inherit;
+    color: var(--muted);
+    cursor: pointer;
+}
+.admin-tab:hover { color: var(--navy); }
+.admin-tab.active { color: var(--blue); border-bottom-color: var(--blue); }
+
+.admin-panel { display: none; }
+.admin-panel.active { display: flex; }
+
+.admin-upload-box {
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    text-align: center;
+    gap: 8px;
+    padding: 32px 20px;
+    border: 2px dashed #93c5fd;
+    border-radius: 12px;
+    background: var(--blue-bg);
+    color: var(--navy);
+    cursor: pointer;
+    transition: border-color 0.15s, background 0.15s;
+}
+.admin-upload-box:hover { border-color: var(--blue); background: #dbeafe; }
+.admin-upload-box span { font-size: 13px; color: var(--muted); }
+.admin-upload-box input[type="file"] { max-width: 280px; margin-top: 6px; }
+
+.admin-top-list { list-style: none; margin: 0; padding: 0; display: grid; gap: 10px; font-size: 13.5px; }
+.admin-top-list li { display: flex; justify-content: space-between; align-items: center; gap: 10px; }
+.admin-row-actions { display: flex; gap: 6px; }
